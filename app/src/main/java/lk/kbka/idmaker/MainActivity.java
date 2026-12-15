@@ -5,6 +5,7 @@ import android.os.*;
 import android.content.*;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.text.*;
 import android.util.AtomicFile;
@@ -21,12 +22,14 @@ import java.util.concurrent.ExecutorService;
 
 public class MainActivity extends Activity {
     private static final int GOLD=0xffe8bd58, WHITE=0xfff4f1e9, MUTED=0xffb7b3aa, BG=0xff101014, PANEL=0xff202027;
+    private static final int HOME=0, EDITOR=1, MEMBERS=2, INSTRUCTORS=3;
+    private int screen=HOME;
     private static final int PICK_PHOTO=101, SAVE_FILE=102, RESTORE=103;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private LinearLayout root, list;
     private EditText name,number,date,search;
     private ImageView frontView,backView;
-    private Bitmap front,back,photo,preview;
+    private Bitmap front,back,photo,preview,homeBackground;
     private float zoom=1f, panX=.5f, panY=.5f;
     private boolean loading=false, isList=false, busy=false;
     private String recordId=null;
@@ -40,11 +43,26 @@ public class MainActivity extends Activity {
         try {front=loadAsset("front.png"); back=loadAsset("back.png"); readRecords();}
         catch(Exception ex){new AlertDialog.Builder(this).setTitle("Unable to start").setMessage(ex.toString()).setPositiveButton("Close",(d,w)->finish()).show();return;}
         if(state!=null){
-            try { String pending=state.getString("pendingFile"); if(pending!=null)pendingFile=new File(pending); if(state.getBoolean("isList")){showList();}else{JSONObject draft=new JSONObject(state.getString("draft","{}")); showEditor(draft); String draftPhoto=state.getString("draftPhoto"); if(draftPhoto!=null){photo=BitmapFactory.decodeFile(draftPhoto);refreshPreview();}} }
-            catch(Exception ex){showEditor(null);}
-        } else showEditor(null);
+            try {
+                String pending=state.getString("pendingFile"); if(pending!=null)pendingFile=new File(pending);
+                int page=state.getInt("screen",state.getBoolean("isList")?MEMBERS:EDITOR);
+                if(page==HOME)showHome();
+                else if(page==INSTRUCTORS)showInstructors();
+                else if(page==MEMBERS)showList();
+                else { JSONObject draft=new JSONObject(state.getString("draft","{}")); showEditor(draft);
+                    String draftPhoto=state.getString("draftPhoto"); if(draftPhoto!=null){photo=BitmapFactory.decodeFile(draftPhoto);refreshPreview();} }
+            } catch(Exception ex){showHome();}
+        } else showHome();
     }
-    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state); try{state.putBoolean("isList",isList); if(pendingFile!=null)state.putString("pendingFile",pendingFile.getAbsolutePath()); if(name!=null&&!isList){JSONObject draft=collect(false); if(recordId==null)draft.remove("id"); state.putString("draft",draft.toString()); if(photo!=null){File f=new File(getCacheDir(),"draft_photo.png");try(OutputStream o=new FileOutputStream(f)){photo.compress(Bitmap.CompressFormat.PNG,100,o);}state.putString("draftPhoto",f.getAbsolutePath());}}}catch(Exception ignored){} }
+    @Override protected void onSaveInstanceState(Bundle state){
+        super.onSaveInstanceState(state);
+        try {
+            state.putInt("screen",screen); state.putBoolean("isList",isList);
+            if(pendingFile!=null)state.putString("pendingFile",pendingFile.getAbsolutePath());
+            if(screen==EDITOR&&name!=null){JSONObject draft=collect(false);if(recordId==null)draft.remove("id");state.putString("draft",draft.toString());
+                if(photo!=null){File f=new File(getCacheDir(),"draft_photo.png");try(OutputStream o=new FileOutputStream(f)){photo.compress(Bitmap.CompressFormat.PNG,100,o);}state.putString("draftPhoto",f.getAbsolutePath());}}
+        }catch(Exception ignored){}
+    }
     @Override protected void onDestroy(){handler.removeCallbacks(updatePreview);worker.shutdown();super.onDestroy();}
     private Bitmap loadAsset(String file)throws IOException{try(InputStream in=getAssets().open(file)){Bitmap b=BitmapFactory.decodeStream(in);if(b==null)throw new IOException(file);return b;}}
     private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
@@ -57,10 +75,60 @@ public class MainActivity extends Activity {
     private Button button(String s,boolean primary,View.OnClickListener action){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextSize(14);b.setTextColor(primary?0xff18120b:WHITE);b.setBackground(bg(primary?GOLD:0xff34343e,12));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setPadding(dp(8),dp(6),dp(8),dp(6));b.setOnClickListener(v->{if(!busy)action.onClick(v);else toast("Export in progress");});return b;}
     private void buttons(LinearLayout parent,Button... items){LinearLayout row=horizontal();for(int i=0;i<items.length;i++){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);if(i>0)p.leftMargin=dp(8);row.addView(items[i],p);}add(parent,row);space(parent,8);}
     private void base(String subtitle){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);root=vertical();root.setPadding(dp(16),dp(18),dp(16),dp(24));scroll.addView(root,new ScrollView.LayoutParams(-1,-2));setContentView(scroll);LinearLayout head=horizontal();ImageView icon=new ImageView(this);icon.setImageResource(lk.kbka.idmaker.R.drawable.ic_logo);head.addView(icon,new LinearLayout.LayoutParams(dp(48),dp(48)));LinearLayout labels=vertical();labels.setPadding(dp(12),0,0,0);add(labels,text("KBKA ID Maker",24,GOLD,true));add(labels,text(subtitle,13,MUTED,false));head.addView(labels,new LinearLayout.LayoutParams(0,-2,1));add(root,head);space(root,18);}
+    // The two new modules share this home shell; existing membership screens keep their original layout.
+    private void clearEditorViews(){
+        handler.removeCallbacks(updatePreview); name=null; number=null; date=null; search=null;
+        frontView=null; backView=null; preview=null; photo=null; recordId=null; list=null;
+        loading=false; isList=false;
+    }
+    private GradientDrawable outlined(int color,int stroke,int radius){
+        GradientDrawable d=bg(color,radius);d.setStroke(dp(1),stroke);return d;
+    }
+    private TextView centered(String value,int size,int color,boolean bold){
+        TextView t=text(value,size,color,bold);t.setGravity(Gravity.CENTER);return t;
+    }
+    private LinearLayout menuShell(){
+        FrameLayout frame=new FrameLayout(this);frame.setBackgroundColor(BG);
+        if(homeBackground==null){try{homeBackground=loadAsset("home_background.jpg");}catch(IOException ignored){}}
+        if(homeBackground!=null){ImageView image=new ImageView(this);image.setImageBitmap(homeBackground);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);frame.addView(image,new FrameLayout.LayoutParams(-1,-1));}
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);frame.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout wrapper=vertical();wrapper.setGravity(Gravity.CENTER_HORIZONTAL|Gravity.CENTER_VERTICAL);wrapper.setPadding(dp(20),dp(28),dp(20),dp(28));scroll.addView(wrapper,new ScrollView.LayoutParams(-1,-2));
+        LinearLayout content=new LinearLayout(this){@Override protected void onMeasure(int w,int h){int width=Math.min(MeasureSpec.getSize(w),dp(540));super.onMeasure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),h);}};
+        content.setOrientation(LinearLayout.VERTICAL);content.setGravity(Gravity.CENTER_HORIZONTAL);wrapper.addView(content,new LinearLayout.LayoutParams(-1,-2));
+        setContentView(frame);root=content;
+        ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.kbi_home_logo);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);logo.setContentDescription("Karate Budokan International World logo");
+        GradientDrawable circle=new GradientDrawable();circle.setColor(0xff050505);circle.setShape(GradientDrawable.OVAL);logo.setBackground(circle);logo.setClipToOutline(true);content.addView(logo,new LinearLayout.LayoutParams(dp(116),dp(116)));
+        space(content,18);TextView brand=centered("KANTHO BUDOKAN",24,GOLD,true);brand.setLetterSpacing(.04f);add(content,brand);
+        TextView association=centered("KARATE ASSOCIATION  ·  SRI LANKA",11,WHITE,true);association.setLetterSpacing(.08f);add(content,association);
+        space(content,16);View line=new View(this);line.setBackgroundColor(0xffb78c3b);content.addView(line,new LinearLayout.LayoutParams(dp(72),dp(2)));space(content,20);return content;
+    }
+    private void moduleTile(LinearLayout parent,String title,String subtitle,String mark,boolean active,Runnable action){
+        LinearLayout tile=horizontal();tile.setPadding(dp(15),dp(17),dp(13),dp(17));tile.setMinimumHeight(dp(96));
+        StateListDrawable states=new StateListDrawable();states.addState(new int[]{android.R.attr.state_pressed},outlined(0xff3b2920,GOLD,16));states.addState(new int[]{android.R.attr.state_focused},outlined(0xff302722,GOLD,16));states.addState(new int[]{},outlined(active?0xf5221d16:0xf51a1b20,active?0xffc3974c:0xff4e4440,16));tile.setBackground(states);
+        TextView icon=centered(mark,active?23:20,active?GOLD:WHITE,true);icon.setBackground(bg(active?0xff49371e:0xff393033,12));tile.addView(icon,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout labels=vertical();labels.setPadding(dp(13),0,dp(8),0);TextView heading=text(title,17,WHITE,true);add(labels,heading);space(labels,5);add(labels,text(subtitle,12,MUTED,false));tile.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+        TextView arrow=centered("›",29,GOLD,false);tile.addView(arrow,new LinearLayout.LayoutParams(dp(22),-2));
+        tile.setFocusable(true);tile.setClickable(true);tile.setContentDescription(title+". "+subtitle);tile.setOnClickListener(v->action.run());add(parent,tile);space(parent,12);
+    }
+    private void showHome(){
+        clearEditorViews();screen=HOME;LinearLayout p=menuShell();
+        add(p,centered("ID Card Maker",28,WHITE,true));space(p,6);add(p,centered("Select a card category",14,MUTED,false));space(p,26);
+        moduleTile(p,"Instructors / Examiners","Coming soon — reserved section","IE",false,()->showInstructors());
+        moduleTile(p,"Lifetime Membership","Create and manage lifetime member cards","ID",true,()->showEditor(null));
+        space(p,22);add(p,centered("KBKA  •  ID MANAGEMENT  •  v1.2",10,MUTED,true));
+    }
+    private void showInstructors(){
+        clearEditorViews();screen=INSTRUCTORS;LinearLayout p=menuShell();
+        add(p,centered("Instructors / Examiners",24,WHITE,true));space(p,16);
+        LinearLayout panel=vertical();panel.setBackground(outlined(0xf51a1b20,0xff5d4d39,16));panel.setPadding(dp(22),dp(26),dp(22),dp(26));
+        add(panel,centered("Coming soon",20,GOLD,true));space(panel,8);add(panel,centered("This section is reserved for instructor and examiner ID cards.",14,MUTED,false));add(p,panel);space(p,20);
+        add(p,button("‹  Back to main menu",true,v->showHome()));
+    }
     private LinearLayout section(String heading){LinearLayout p=vertical();p.setBackground(bg(PANEL,16));p.setPadding(dp(14),dp(14),dp(14),dp(14));add(root,p);add(p,text(heading,18,GOLD,true));space(p,10);return p;}
     private EditText field(LinearLayout p,String label,String hint){add(p,text(label,13,MUTED,true));EditText e=new EditText(this);e.setSingleLine(true);e.setTextSize(16);e.setTextColor(WHITE);e.setHintTextColor(0xff888892);e.setHint(hint);e.setSelectAllOnFocus(false);e.setPadding(dp(12),dp(11),dp(12),dp(11));e.setBackground(bg(0xff141419,9));add(p,e);space(p,10);return e;}
     private ImageView cardImage(LinearLayout p){ImageView v=new ImageView(this);v.setAdjustViewBounds(true);v.setScaleType(ImageView.ScaleType.FIT_CENTER);add(p,v);return v;}
-    private void showEditor(JSONObject r){handler.removeCallbacks(updatePreview);loading=true;isList=false;photo=null;zoom=1;panX=.5f;panY=.5f;recordId=r==null?null:r.optString("id",null);base("Kantho Budokan Karate Association");
+    private void showEditor(JSONObject r){handler.removeCallbacks(updatePreview);loading=true;screen=EDITOR;isList=false;photo=null;zoom=1;panX=.5f;panY=.5f;recordId=r==null?null:r.optString("id",null);base("Lifetime Membership");
+        add(root,button("‹  Main menu",false,v->confirmNavigate(()->showHome())));space(root,10);
         buttons(root,button("New card",false,v->confirmNavigate(()->showEditor(null))),button("Saved members",false,v->confirmNavigate(()->showList())));
         LinearLayout p=section(recordId==null?"New lifetime member":"Edit lifetime member");
         name=field(p,"Member’s full name","Enter full name");number=field(p,"Membership number","KBKA-LM-0001");date=field(p,"Date of issue","DD/MM/YYYY");date.setFocusable(false);date.setOnClickListener(v->pickDate());
@@ -84,7 +152,7 @@ public class MainActivity extends Activity {
     }
     private void adjustPhoto(){if(photo==null){toast("Choose a photo first");return;}final float oldZoom=zoom,oldX=panX,oldY=panY;LinearLayout p=vertical();p.setPadding(dp(20),dp(10),dp(20),dp(10));ImageView sample=cardImage(p);sample.setImageBitmap(renderSmall(name.getText().toString(),number.getText().toString(),date.getText().toString(),photo,zoom,panX,panY));String[] labels={"Zoom","Horizontal position","Vertical position"};int[] vals={Math.round((zoom-1)*100),Math.round(panX*100),Math.round(panY*100)};for(int i=0;i<3;i++){final int k=i;add(p,text(labels[i],13,WHITE,false));SeekBar s=new SeekBar(this);s.setMax(i==0?200:100);s.setProgress(vals[i]);add(p,s);s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}public void onProgressChanged(SeekBar b,int value,boolean from){if(k==0)zoom=1+value/100f;else if(k==1)panX=value/100f;else panY=value/100f;sample.setImageBitmap(renderSmall(name.getText().toString(),number.getText().toString(),date.getText().toString(),photo,zoom,panX,panY));}});}
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Photo crop").setView(p).setPositiveButton("Apply",(a,b)->refreshPreview()).setNegativeButton("Cancel",(a,b)->{zoom=oldZoom;panX=oldX;panY=oldY;refreshPreview();}).create();d.setOnCancelListener(a->{zoom=oldZoom;panX=oldX;panY=oldY;refreshPreview();});d.show();}
-    private void refreshPreview(){if(isList||frontView==null||loading)return;Bitmap b=renderSmall(name.getText().toString(),number.getText().toString(),date.getText().toString(),photo,zoom,panX,panY);frontView.setImageBitmap(b);preview=b;}
+    private void refreshPreview(){if(screen!=EDITOR||isList||frontView==null||loading)return;Bitmap b=renderSmall(name.getText().toString(),number.getText().toString(),date.getText().toString(),photo,zoom,panX,panY);frontView.setImageBitmap(b);preview=b;}
     private Bitmap renderSmall(String n,String id,String dt,Bitmap pic,float z,float x,float y){return renderAt(n,id,dt,pic,z,x,y,1011,638);}
     private Bitmap render(String n,String id,String dt,Bitmap pic,float z,float x,float y){return renderAt(n,id,dt,pic,z,x,y,front.getWidth(),front.getHeight());}
     private Bitmap renderAt(String n,String id,String dt,Bitmap pic,float z,float x,float y,int width,int height){Bitmap b=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);Canvas base=new Canvas(b);base.drawBitmap(front,null,new Rect(0,0,width,height),new Paint(Paint.FILTER_BITMAP_FLAG));Canvas c=new Canvas(b);c.scale(b.getWidth()/728f,b.getHeight()/460f);Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);if(pic!=null){RectF frame=new RectF(44,226,166,373);Path clip=new Path();clip.addRoundRect(frame,8,8,Path.Direction.CW);c.save();c.clipPath(clip);float factor=Math.max(frame.width()/pic.getWidth(),frame.height()/pic.getHeight())*Math.max(1,z);float w=pic.getWidth()*factor,h=pic.getHeight()*factor;float left=frame.left-(w-frame.width())*x,top=frame.top-(h-frame.height())*y;c.drawBitmap(pic,null,new RectF(left,top,left+w,top+h),p);c.restore();}
@@ -98,7 +166,7 @@ public class MainActivity extends Activity {
     private void persist(JSONArray arr)throws IOException{AtomicFile f=store();FileOutputStream o=f.startWrite();try{o.write(arr.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));f.finishWrite(o);}catch(IOException ex){f.failWrite(o);throw ex;}records=arr;}
     private void saveMember(){if(!validate())return;try{JSONObject r=collect(true);JSONArray next=new JSONArray();boolean updated=false;for(int i=0;i<records.length();i++){JSONObject old=records.getJSONObject(i);if(!old.optString("id").equals(recordId)&&old.optString("number").equalsIgnoreCase(r.optString("number"))){number.setError("Number already belongs to another member");return;}if(old.optString("id").equals(recordId)){next.put(r);updated=true;}else next.put(old);}if(!updated)next.put(r);persist(next);recordId=r.getString("id");toast("Member saved");}catch(Exception ex){error(ex);}}
     private void confirmNavigate(Runnable action){if(name==null||isList||name.getText().toString().trim().isEmpty()){action.run();return;}new AlertDialog.Builder(this).setTitle("Leave this card?").setMessage("Unsaved changes will be discarded. Save first if needed.").setPositiveButton("Leave",(d,w)->action.run()).setNegativeButton("Stay",null).show();}
-    private void showList(){handler.removeCallbacks(updatePreview);isList=true;base("Saved members • stored on this device");buttons(root,button("New card",true,v->showEditor(null)),button("Back to editor",false,v->showEditor(null)));LinearLayout p=section("Member directory");search=field(p,"Search","Name or membership number");list=vertical();add(p,list);search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){populateList();}public void afterTextChanged(Editable e){}});populateList();space(root,14);LinearLayout backup=section("Backup & restore");buttons(backup,button("Export backup",false,v->backup()),button("Restore backup",false,v->restore()));add(backup,text("Backups include member photos. Store them securely.",12,MUTED,false));}
+    private void showList(){handler.removeCallbacks(updatePreview);screen=MEMBERS;isList=true;base("Saved members • stored on this device");add(root,button("‹  Main menu",false,v->showHome()));space(root,10);buttons(root,button("New card",true,v->showEditor(null)),button("Back to editor",false,v->showEditor(null)));LinearLayout p=section("Member directory");search=field(p,"Search","Name or membership number");list=vertical();add(p,list);search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){populateList();}public void afterTextChanged(Editable e){}});populateList();space(root,14);LinearLayout backup=section("Backup & restore");buttons(backup,button("Export backup",false,v->backup()),button("Restore backup",false,v->restore()));add(backup,text("Backups include member photos. Store them securely.",12,MUTED,false));}
     private void populateList(){list.removeAllViews();String q=search.getText().toString().trim().toLowerCase(Locale.ROOT);int found=0;for(int i=records.length()-1;i>=0;i--){JSONObject r=records.optJSONObject(i);if(r==null||!(r.optString("name")+" "+r.optString("number")).toLowerCase(Locale.ROOT).contains(q))continue;found++;LinearLayout tile=vertical();tile.setPadding(dp(10),dp(10),dp(10),dp(6));tile.setBackground(bg(0xff15151b,12));add(tile,text(r.optString("name"),17,WHITE,true));add(tile,text(r.optString("number")+"  •  "+r.optString("date"),13,MUTED,false));space(tile,8);buttons(tile,button("Open / Edit",true,v->showEditor(r)),button("Delete",false,v->delete(r)));add(list,tile);space(list,8);}if(found==0)add(list,text("No members found",14,MUTED,false));}
     private void delete(JSONObject r){new AlertDialog.Builder(this).setTitle("Delete member?").setMessage(r.optString("name")+" will be removed from this device.").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{try{JSONArray n=new JSONArray();for(int i=0;i<records.length();i++)if(!records.getJSONObject(i).optString("id").equals(r.optString("id")))n.put(records.getJSONObject(i));persist(n);populateList();}catch(Exception ex){error(ex);}}).show();}
     private byte[] rgb(Bitmap b){int w=b.getWidth(),h=b.getHeight();byte[] data=new byte[w*h*3];int[] row=new int[w];int k=0;for(int y=0;y<h;y++){b.getPixels(row,0,w,0,y,w,1);for(int v:row){data[k++]=(byte)(v>>16);data[k++]=(byte)(v>>8);data[k++]=(byte)v;}}return data;}
@@ -110,7 +178,7 @@ public class MainActivity extends Activity {
     private void restore(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");startActivityForResult(i,RESTORE);}
     private byte[] readAll(InputStream in,int limit)throws IOException{ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] a=new byte[8192];int n;while((n=in.read(a))!=-1){if(b.size()+n>limit)throw new IOException("Backup too large");b.write(a,0,n);}return b.toByteArray();}
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();try{if(request==PICK_PHOTO){photo=readPhoto(uri);zoom=1;panX=.5f;panY=.5f;refreshPreview();adjustPhoto();}else if(request==SAVE_FILE&&pendingFile!=null){try(InputStream in=new FileInputStream(pendingFile);OutputStream out=getContentResolver().openOutputStream(uri,"w")){if(out==null)throw new IOException("Cannot open destination");byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}pendingFile=null;toast("File saved successfully");}else if(request==RESTORE){JSONObject obj;try(InputStream in=getContentResolver().openInputStream(uri)){obj=new JSONObject(new String(readAll(in,100*1024*1024),java.nio.charset.StandardCharsets.UTF_8));}if(!"KBKA-ID-Maker-v1".equals(obj.optString("format")))throw new IOException("Not a KBKA backup");JSONArray incoming=obj.getJSONArray("members");HashSet<String> ids=new HashSet<>(),nums=new HashSet<>();for(int i=0;i<incoming.length();i++){JSONObject r=incoming.getJSONObject(i);if(r.optString("id").isEmpty()||r.optString("name").isEmpty()||r.optString("number").isEmpty()||!ids.add(r.optString("id"))||!nums.add(r.optString("number").toLowerCase(Locale.ROOT)))throw new IOException("Invalid or duplicate member in backup");}new AlertDialog.Builder(this).setTitle("Replace local records?").setMessage("Restore "+incoming.length()+" members. This replaces all current records. Export a backup first if needed.").setNegativeButton("Cancel",null).setPositiveButton("Restore",(d,w)->{try{persist(incoming);populateList();toast("Backup restored");}catch(Exception ex){error(ex);}}).show();}}catch(Exception ex){error(ex);}}
-    @Override public void onBackPressed(){if(isList)showEditor(null);else super.onBackPressed();}
+    @Override public void onBackPressed(){if(busy){toast("Export in progress");return;}if(screen==MEMBERS)showEditor(null);else if(screen==EDITOR)confirmNavigate(()->showHome());else if(screen==INSTRUCTORS)showHome();else super.onBackPressed();}
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     private void error(Exception ex){new AlertDialog.Builder(this).setTitle("Something went wrong").setMessage(ex.getMessage()==null?ex.toString():ex.getMessage()).setPositiveButton("OK",null).show();}
 }
